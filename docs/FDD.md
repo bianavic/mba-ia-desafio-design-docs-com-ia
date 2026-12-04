@@ -79,27 +79,29 @@ Três clientes B2B pediram notificação quando o status dos seus pedidos muda, 
 
 | Item | Situação | Origem |
 | --- | --- | --- |
-| Disparo síncrono do HTTP dentro do service de orders | Descartado | [09:04] Bruno; [09:06] Diego |
-| Redis Streams ou Redis Cluster para a fila | Descartado | [09:07] Diego |
-| Trigger de banco para acordar o worker | Descartado | [09:09] Diego |
-| Retry indefinido com backoff | Descartado | [09:15] Diego |
-| Apenas 3 tentativas | Descartado | [09:16] Diego |
-| Marcar "failed" na própria outbox em vez de tabela de DLQ | Descartado | [09:18] Diego |
-| Secret global da plataforma | Descartado | [09:21] Sofia |
-| Truncar payload acima do limite | Descartado | [09:23] Sofia |
-| Garantia exactly-once | Descartado | [09:25] Diego |
-| Dashboard visual para o cliente | Descartado | [09:40] Larissa |
-| Campo `items` no payload | Descartado | [09:43] Diego |
-| ID auto incremental na outbox | Descartado | [09:51] Larissa |
-| Guardar só `order_id` e renderizar o payload no envio | Descartado | [09:52] Larissa |
-| Garantia de ordenação global | Descartado | [09:13] Larissa; [09:14] Marcos |
-| Webhooks de entrada (cliente enviando para a plataforma) | Descartado | [09:02] Marcos |
-| Injetar o repository de webhook inteiro no `OrderService` | Descartado | [09:41] Diego |
+| Webhooks de entrada (cliente enviando para a plataforma) | Fora de escopo | [09:02] Marcos; [09:03] Sofia |
+| Disparo síncrono do HTTP dentro do service de orders | Descartado; ver [ADR-001](adrs/ADR-001-outbox-no-mysql.md) | [09:04] Bruno; [09:06] Diego |
+| Redis Streams ou Redis Cluster para a fila | Descartado; ver [ADR-001](adrs/ADR-001-outbox-no-mysql.md) | [09:07] Larissa; [09:07] Diego |
+| Arquivamento das linhas entregues da outbox (~30 dias) | Fora do escopo desta feature (Q-F30) | [09:08] Diego |
+| Trigger de banco para acordar o worker | Descartado; ver [ADR-002](adrs/ADR-002-worker-separado-com-polling.md) | [09:09] Bruno; [09:09] Diego |
+| Worker no mesmo processo da API | Descartado; ver [ADR-002](adrs/ADR-002-worker-separado-com-polling.md) | [09:11] Diego |
+| Múltiplos workers (partição por `order_id` ou lock pessimista) | Adiado (Q-F31) | [09:13] Diego |
+| Garantia de ordenação global | Não garantida; só por order_id com um worker. Descartado. | [09:13] Larissa |
+| Retry indefinido com backoff | Descartado; ver [ADR-003](adrs/ADR-003-retry-com-backoff-e-dlq.md) | [09:15] Diego |
+| Apenas 3 tentativas | Descartado; ver [ADR-003](adrs/ADR-003-retry-com-backoff-e-dlq.md) | [09:16] Bruno; [09:16] Diego; [09:17] Larissa |
+| DLQ como status `failed` na própria outbox | Descartado; ver [ADR-003](adrs/ADR-003-retry-com-backoff-e-dlq.md) | [09:17] Larissa; [09:18] Diego |
+| Secret global da plataforma | Descartado; ver [ADR-004](adrs/ADR-004-hmac-sha256-com-secret-por-endpoint.md) | [09:21] Sofia |
+| Truncar payload acima do limite | Descartado | [09:23] Sofia; [09:24] Larissa |
+| Garantia exactly-once | Descartado; ver [ADR-005](adrs/ADR-005-entrega-at-least-once-com-x-event-id.md) | [09:25] Diego |
 | Email ao cliente quando o webhook falha repetidamente | Adiado (próxima fase; Q-F32) | [09:37] Larissa; [09:38] Marcos |
-| Arquivamento das linhas entregues da outbox | Adiado (Q-F30) | [09:08] Diego |
-| Escalar para múltiplos workers | Adiado (Q-F31) | [09:13] Diego |
 | Endurecer as permissões do CRUD de webhooks | Adiado (Q-F06) | [09:37] Sofia |
-| Rate limiting de envio por cliente | Adiado, "observar e decidir depois" (Q-F26) | [09:39] Larissa |
+| Rate limiting de envio por cliente | Adiado, "observar e decidir depois" (Q-F26) | [09:39] Diego; [09:39] Larissa |
+| Injetar o repository de webhook inteiro no `OrderService` | Descartado; ver [ADR-001](adrs/ADR-001-outbox-no-mysql.md) | [09:41] Bruno; [09:41] Diego |
+| Campo `items` no payload | Descartado | [09:43] Diego |
+| Dashboard visual para o cliente | Descartado | [09:39] Marcos; [09:40] Larissa |
+| ID auto incremental na outbox | Descartado | [09:51] Diego; [09:51] Larissa |
+| Guardar só `order_id` e renderizar o payload no envio | Descartado; ver [ADR-001](adrs/ADR-001-outbox-no-mysql.md) | [09:51] Bruno; [09:52] Larissa |
+
 
 ## 4. Modelo de dados
 
@@ -111,6 +113,8 @@ Convenções de `prisma/schema.prisma` que as tabelas novas seguem:
 - Enum Prisma vira `ENUM` do MySQL (`prisma/schema.prisma:16-23`; `prisma/migrations/20260519182739_init/migration.sql:54`).
 - Índices declarados com `@@index` (`prisma/schema.prisma:92-95`).
 - Filhas com `onDelete: Cascade` (`prisma/schema.prisma:108`, `:125`).
+
+Colunas que a reunião não nomeou aparecem descritas pela função, com "nome em aberto" (?).
 
 ### 4.1 `webhook_outbox` (a criar)
 
@@ -124,8 +128,8 @@ Tabela de eventos a entregar, com índices em status e `created_at` ([09:08] Die
 | Status da linha: `pendente`, `processando`, `falhou`, `entregue` | `ENUM` | [09:08] Diego |
 | Payload já renderizado, snapshot do momento da mudança | tipo em aberto, JSON ou texto (Q-F17) | [09:52] Larissa; [09:43] Diego |
 | Data de criação, usada na ordem de processamento | `DATETIME(3)` | [09:08] Diego (`created_at`); nome em aberto (Q-F17) |
-| Número de tentativas já feitas | inteiro | nome em aberto (Q-F01) |
-| Instante da próxima tentativa | `DATETIME(3)` | nome em aberto (Q-F01); intervalos em [09:17] Diego |
+| Número de tentativas já feitas, se ficar na outbox | tipo em aberto | local e nome em aberto (Q-F01) |
+| Instante da próxima tentativa, se ficar na outbox | tipo em aberto | local e nome em aberto (Q-F01); intervalos em [09:17] Diego |
 
 Pontos em aberto: Q-F01, Q-F04, Q-F17.
 
@@ -153,7 +157,7 @@ A tabela guarda url, secret, customer e estado ativo ([09:21] Bruno, confirmado 
 | Secret anterior e instante em que expira (24 h após a rotação) | texto e `DATETIME(3)`; nomes em aberto (Q-F09) | [09:21] Sofia |
 | Customer dono do cadastro | `CHAR(36)` | [09:21] Bruno; forma de preenchimento em Q-F20 |
 | Estado ativo | booleano | [09:21] Bruno |
-| Lista de status que o webhook quer receber | lista; forma de armazenamento e lista vazia em Q-F14 | [09:33] Marcos |
+| Lista de status que o webhook quer receber (valores do enum `OrderStatus`) | lista; forma de armazenamento e lista vazia em Q-F14 | [09:33] Marcos |
 
 ### 4.4 Histórico de entregas (local em aberto, Q-F08)
 
@@ -161,15 +165,17 @@ A tabela guarda url, secret, customer e estado ativo ([09:21] Bruno, confirmado 
 
 ### 4.5 Migração e testes
 
-- Gerar a migração: `npm run db:migrate` (`package.json:14`, que executa `prisma migrate dev`). O comando exige `SHADOW_DATABASE_URL`, já declarada em `prisma/schema.prisma:8`.
-- Aplicar em banco existente: `npx prisma migrate deploy`.
-- `tests/setup.ts:8-16` apaga as tabelas a cada teste. As tabelas novas (`webhook_outbox`, `webhook_dead_letter`, configuração e tentativas) precisam entrar nessa lista, com as filhas antes das pais.
+- `npm run db:migrate` (`prisma migrate dev`, `package.json`) gera a nova migration a partir do schema e exige `SHADOW_DATABASE_URL`, lido em `shadowDatabaseUrl` (`prisma/schema.prisma`).
+- `npx prisma migrate deploy` aplica a migration no banco.
+- `tests/setup.ts` apaga tabela por tabela em `beforeEach`, em ordem de dependência (`orderStatusHistory` → … → `user`). As tabelas novas são limpas antes das tabelas que elas referenciam (`customer` e, se houver FK, `order`). A ordem entre as próprias tabelas novas segue as FKs, que dependem do esquema (Q-F17) e da tabela de tentativas (Q-F08).
+- `tests/helpers/factories.ts` ganha um helper de criação de webhook para os testes de integração ([09:46] Larissa, "testes ponta a ponta"), no estilo de `createTestCustomer` (`tests/helpers/factories.ts:42-60`) e `bootstrapAuthenticatedUser` (`:76-83`). O nome do helper é Proposta do FDD.
 - `prisma/seed.ts:181-187` também apaga tudo antes de semear. As tabelas novas entram na mesma lista.
-- Factories de webhook e de outbox em `tests/helpers/factories.ts` (a criar), ao lado de `createTestCustomer` (`tests/helpers/factories.ts:42-60`).
 
 ## 5. Fluxos detalhados
 
 ### 5.1 Criação do evento na outbox
+
+Implementa [ADR-001](adrs/ADR-001-outbox-no-mysql.md). Ponto de inserção: dentro do `$transaction` de `changeStatus` (`src/modules/orders/order.service.ts:131`), na mesma transação do update em `orders` e do insert em `order_status_history` ([09:40] Bruno; [09:41] Diego). Depois de `tx.orderStatusHistory.create` (`order.service.ts:159-167`) estão em escopo `tx`, `order` (lido em `:132-135`, com `orderNumber`, `customerId` e `totalCents`, `prisma/schema.prisma:76-81`), `from` e `to` (`order.service.ts:138-139`).
 
 ```mermaid
 sequenceDiagram
@@ -294,7 +300,7 @@ sequenceDiagram
     else ADMIN
         API->>DB: recolocar na outbox como pendente (Q-F12)
         API->>API: logar userId de quem executou
-        API-->>A: resposta de sucesso (status em Q-F22)
+        API-->>A: 200 OK
     end
 ```
 
@@ -335,11 +341,14 @@ Pontos em aberto: Q-F09, Q-F10, Q-F11, Q-F21.
 
 ## 6. Contratos públicos
 
-**Prefixo e formato comum.** Todas as rotas ficam sob `/api/v1` (`src/app.ts:67`). Os caminhos de webhook que a reunião citou sem prefixo ([09:18] Diego; [09:34] Marcos) ficam sob `/api/v1`, como proposto aqui (Proposta do FDD; caminhos finais em Q-F21). Autenticação: `Authorization: Bearer <token>`, validada por `authenticate` (`src/middlewares/auth.middleware.ts:27-47`), com o router inteiro protegido por `router.use(authenticate)`, como em `src/modules/orders/order.routes.ts:14`. Erros seguem `{ "error": { "code", "message", "details?" } }` (`src/middlewares/error.middleware.ts:14-24`). Listagens seguem o envelope `{ data, pagination }` (`src/shared/http/response.ts:1-24`).
-
-**Semântica comum.** O CRUD é autenticado com qualquer role ([09:36] Marcos; [09:37] Sofia), e o `customer_id` não vem do JWT ([09:32] Larissa). O token carrega só `sub`, `email` e `role` (`src/middlewares/auth.middleware.ts:19-25`).
-
-Os valores dos exemplos são ilustrativos. Os nomes de campos que a reunião não definiu são "nome do campo ilustrativo".
+- **Prefixo**: todas as rotas ficam sob `/api/v1` (`src/app.ts`: `app.use('/api/v1', buildApiRouter(controllers))`). A reunião citou rotas sem prefixo `[09:18] Diego`, `[09:34] Marcos`; o caminho final vem do código.
+- **Autenticação**: `Authorization: Bearer <jwt>` via `authenticate` (`src/middlewares/auth.middleware.ts`). Sem token ou com token inválido → `401 UNAUTHORIZED`.
+- **CRUD**: qualquer role autenticada `[09:37] Sofia`. **Replay**: `ADMIN` `[09:36] Larissa`; sem a role → `403 FORBIDDEN`.
+- **Erro**: `{ "error": { "code", "message", "details"? } }` (`src/middlewares/error.middleware.ts`). Falha de schema → `400 VALIDATION_ERROR` com `details: [{ path, message }]` (`src/middlewares/validate.middleware.ts`).
+- **Status de sucesso** seguindo os controllers existentes: `201` na criação (`src/modules/orders/order.controller.ts:32`), `200` em leitura e edição (`:13`, `:22`, `:42`) e em ação por `POST` que não cria recurso, como rotação e replay (`src/modules/auth/auth.controller.ts:24`), `204` na remoção (`order.controller.ts:51`). Os status de erro dos códigos `WEBHOOK_*` seguem em aberto (Q-F22).
+- **Campos da API** em camelCase, como no resto do código (`customerId`, `totalCents`). Os nomes não citados na reunião são ilustrativos; valores como UUIDs e datas nos exemplos são ilustrativos.
+- **`customerId`**: no body ou no path, não no JWT `[09:32] Larissa`. Os exemplos usam body na criação e path na listagem, só como ilustração; a forma final está em aberto (Q-F20).
+- **Secret**: gerada pela plataforma e devolvida na criação ([09:31] Marcos); na rotação, o cliente pede uma nova pela API ([09:21] Sofia). Se outra resposta devolve a secret e se a redação do logger a cobre estão em aberto (Q-F11).
 
 ### 6.1 Cadastrar webhook (`POST /api/v1/webhooks`)
 
@@ -383,12 +392,12 @@ Semântica:
 - O cadastro é do customer informado no corpo ou no path (Q-F20). Posse do cadastro por customer e permissão de qualquer role em Q-F06.
 - Se o `GET` devolve a secret depois da criação, em Q-F11.
 
-### 6.2 Listar webhooks de um customer (`GET /api/v1/webhooks`)
+### 6.2 Listar webhooks de um customer (`GET /api/v1/customers/:customerId/webhooks`)
 
-Lista os cadastros de um customer ([09:33] Bruno). A forma de informar o customer (query, path ou body) está em Q-F20; o envelope e o tamanho da página em Q-F18.
+Lista os cadastros de um customer ([09:33] Bruno). O `customerId` vem no body ou no path ([09:32] Larissa); o exemplo usa o path só como ilustração, e a forma final está em Q-F20, o caminho em Q-F21, o envelope e o tamanho da página em Q-F18.
 
 ```http
-GET /api/v1/webhooks?customerId=<uuid ilustrativo>&page=1&pageSize=20
+GET /api/v1/customers/<uuid ilustrativo>/webhooks?page=1&pageSize=20
 Authorization: Bearer <token>
 ```
 
@@ -411,7 +420,7 @@ Resposta `200`:
 | Status | Código | Quando |
 | --- | --- | --- |
 | `200` | — | Lista do customer (envelope de `src/shared/http/response.ts:1-24`). |
-| `400` | `VALIDATION_ERROR` | Query inválida pelo schema Zod (padrão de `src/modules/orders/order.schemas.ts:23-30`). |
+| `400` | `VALIDATION_ERROR` | `customerId` que não é UUID ou query inválida pelo schema Zod (padrão de `src/modules/orders/order.schemas.ts:4`, `:23-30`). |
 | `401` | `UNAUTHORIZED` | Sem Bearer válido. |
 
 Semântica: se a listagem exibe a secret, em Q-F11. Paginação e "últimos 100", em Q-F18.
@@ -426,7 +435,8 @@ Authorization: Bearer <token>
 Content-Type: application/json
 
 {
-  "statuses": ["PROCESSING", "SHIPPED"]
+  "statuses": ["PAID", "PROCESSING", "SHIPPED"],
+  "active": true
 }
 ```
 
@@ -436,14 +446,14 @@ Resposta `200`:
 {
   "id": "<uuid ilustrativo>",
   "url": "https://cliente.exemplo.com/hooks/pedidos",
-  "statuses": ["PROCESSING", "SHIPPED"],
+  "statuses": ["PAID", "PROCESSING", "SHIPPED"],
   "active": true
 }
 ```
 
 | Status | Código | Quando |
 | --- | --- | --- |
-| `200` | — | Cadastro atualizado (sucesso; código em Q-F22). |
+| `200` | — | Cadastro atualizado. |
 | `400` | `VALIDATION_ERROR` | Corpo inválido, ou URL que não é `https`. |
 | `401` | `UNAUTHORIZED` | Sem Bearer válido. |
 | em aberto (Q-F22) | `WEBHOOK_NOT_FOUND` | Cadastro inexistente; status em Q-F22 (seção 7.3). |
@@ -488,7 +498,8 @@ Resposta `200`:
 
 | Status | Código | Quando |
 | --- | --- | --- |
-| `200` | — | Nova secret gerada; a antiga vale por 24 h (sucesso; código em Q-F22). |
+| `200` | — | Nova secret gerada; a antiga vale por 24 h. |
+| `400` | `VALIDATION_ERROR` | `:id` não é UUID |
 | `401` | `UNAUTHORIZED` | Sem Bearer válido. |
 | em aberto (Q-F22) | `WEBHOOK_NOT_FOUND` | Cadastro inexistente; status em Q-F22 (seção 7.3). |
 
@@ -552,7 +563,7 @@ Resposta `200`:
 
 | Status | Código | Quando |
 | --- | --- | --- |
-| `200` | — | Evento recolocado na outbox como `pendente` (sucesso; código em Q-F22). |
+| `200` | — | Evento recolocado na outbox como `pendente`. |
 | `401` | `UNAUTHORIZED` | Sem Bearer válido (`src/middlewares/auth.middleware.ts:27-47`). |
 | `403` | `FORBIDDEN` | Role diferente de ADMIN (`requireRole`, `src/middlewares/auth.middleware.ts:49-61`; `ForbiddenError`, `src/shared/errors/http-errors.ts:21-25`). |
 | em aberto (Q-F22) | `WEBHOOK_DEAD_LETTER_NOT_FOUND` | Id inexistente na DLQ; status em Q-F22 (seção 7.1). |
@@ -583,7 +594,7 @@ Payload (valores ilustrativos):
 }
 ```
 
-- Campos: `event_id`, `event_type` com o valor `order.status_changed`, `timestamp` em ISO 8601, `order_id`, `order_number`, `from_status`, `to_status`, `customer_id` e `total_cents` ([09:43] Diego). Os demais campos básicos do pedido não foram listados (Q-F29).
+- Campos em snake_case, como citados na reunião: `event_id`, `event_type` com o valor `order.status_changed`, `timestamp` em ISO 8601, `order_id`, `order_number`, `from_status`, `to_status`, `customer_id` e `total_cents` ([09:43] Diego). Os demais campos básicos do pedido não foram listados (Q-F29).
 - `items` não vai no payload; o cliente usa `GET /orders/:id` para detalhes ([09:43] Diego; [09:44] Bruno).
 - `order_number` tem o formato `ORD-` com seis dígitos, como em `src/modules/orders/order.service.ts:245-254`.
 - Mapeamento: `from_status` e `to_status` vêm de `from` e `to` de `changeStatus` (`order.service.ts:138-139`); `total_cents` vem de `totalCents` (`prisma/schema.prisma:81`); `customer_id` vem de `customerId` (`prisma/schema.prisma:77`).
@@ -613,7 +624,7 @@ Códigos de erro do módulo começam com `WEBHOOK_`. Os erros que já existem e 
 
 | Código | HTTP | Quando | Implementação | Origem |
 | --- | --- | --- | --- | --- |
-| `WEBHOOK_PAYLOAD_TOO_LARGE` | em aberto (Q-F19, Q-F22) | Payload do evento acima de 64 KB | `UnprocessableEntityError(message, 'WEBHOOK_PAYLOAD_TOO_LARGE', details)` aceita código (`src/shared/errors/http-errors.ts:39-43`). | regra em [09:24] Larissa; nome do código: Proposta do FDD |
+| `WEBHOOK_PAYLOAD_TOO_LARGE` | em aberto (Q-F19, Q-F22) | Payload do evento acima de 64 KB | A classe segue o status decidido em Q-F22: `BadRequestError`, `ConflictError` e `UnprocessableEntityError` aceitam código (`src/shared/errors/http-errors.ts:3-7`, `:33-43`); para outro status, `AppError` direto (`src/shared/errors/app-error.ts:3-16`). | regra em [09:24] Larissa; nome do código: Proposta do FDD |
 | `WEBHOOK_DEAD_LETTER_NOT_FOUND` | em aberto (Q-F22) | Replay de id que não existe na DLQ | `NotFoundError` fixa `NOT_FOUND` (`http-errors.ts:27-31`); usar `new AppError(message, <status em aberto>, 'WEBHOOK_DEAD_LETTER_NOT_FOUND')` (`src/shared/errors/app-error.ts:3-16`). | Proposta do FDD |
 
 Erros de validação da entrada (corpo, query e params) passam por `validate` (`src/middlewares/validate.middleware.ts:11-37`). Todo `ZodError` vira `ValidationError('Validation failed', details)` com `VALIDATION_ERROR` (`:25-32`), e um código `WEBHOOK_*` não sai dele sem tratamento próprio (Q-F22).
@@ -632,7 +643,7 @@ Falhas do worker não chegam a nenhum cliente da API. O código fica no registro
 | Código | HTTP | Quando | Implementação | Origem |
 | --- | --- | --- | --- | --- |
 | `WEBHOOK_NOT_FOUND` | em aberto (Q-F22) | Cadastro de webhook inexistente em GET, PATCH, DELETE, deliveries e rotação | `NotFoundError` fixa `NOT_FOUND` (`http-errors.ts:27-31`). Usar `AppError` direto com esse código, ou subclasse nova (a confirmar em Q-F22). | [09:28] Bruno (exemplo de nome) |
-| `WEBHOOK_INVALID_URL` | em aberto (Q-F22) | URL que não é `https` no cadastro | `ValidationError` fixa `VALIDATION_ERROR` (`http-errors.ts:9-13`), então o código exige tratamento próprio, por exemplo `BadRequestError(message, 'WEBHOOK_INVALID_URL')` (`http-errors.ts:3-7`). A reunião disse "erro de validação" ([09:23] Sofia). | [09:28] Bruno (exemplo de nome) |
+| `WEBHOOK_INVALID_URL` | em aberto (Q-F22) | URL que não é `https` no cadastro | `ValidationError` fixa `VALIDATION_ERROR` (`http-errors.ts:9-13`), então o código exige tratamento próprio, com classe que aceite código (`BadRequestError`, `http-errors.ts:3-7`, ou `AppError` direto), conforme o status decidido em Q-F22. A reunião disse "erro de validação" ([09:23] Sofia). | [09:28] Bruno (exemplo de nome) |
 | `WEBHOOK_SECRET_REQUIRED` | em aberto (Q-F28) | Situação de uso não definida; a secret é gerada pela plataforma ([09:31] Marcos) | Sem implementação até Q-F28 ser respondida. | [09:28] Bruno ("etc."); situação em Q-F28 |
 
 Falha de escrita na outbox dentro de `changeStatus` não tem código `WEBHOOK_*` definido. Ela chega como 500 `INTERNAL_SERVER_ERROR` pelo error middleware (`src/middlewares/error.middleware.ts:56-64`), e o código específico está em Q-F22.
@@ -661,36 +672,36 @@ Opções do `$transaction` em `changeStatus`: o `$transaction` não recebe opç�
 
 | Falha | Detecção | Mitigação | Diagnóstico | Critério |
 | --- | --- | --- | --- | --- |
-| Worker parado | Contagem de linhas `pendente` e idade da linha pendente mais antiga (seção 9.2) | Processo separado da API ([ADR-002](adrs/ADR-002-worker-separado-com-polling.md)); reinício e recuperação de `processando` a definir (Q-F05) | Logs do worker (seção 9.1) | 20 (seção 12.2) |
-| Endpoint do cliente fora do ar | Tentativas com falha e histórico de entregas (seção 9.2; se são por evento ou por entrega, Q-F04) | Retry com backoff e DLQ ([ADR-003](adrs/ADR-003-retry-com-backoff-e-dlq.md)); replay manual por ADMIN | Histórico de entregas (seção 6.6) | 8 e 9 (seção 12.2) |
-| Endpoint do cliente lento | Eventos `WEBHOOK_DELIVERY_TIMEOUT` (seção 7.2) e tempo de resposta do histórico | Timeout de 10 s e retry | Histórico de entregas (seção 6.6) | 7 (seção 12.2) |
-| Outbox crescendo | Contagem de linhas por status e idade da linha pendente mais antiga (seção 9.2) | Arquivamento fora do escopo (Q-F30); nenhum limite definido | Consulta à tabela e logs do worker | Nenhum: a reunião não fixou limite nem arquivamento (Q-F30) |
+| Worker parado | Sinal a definir (Q-F16); candidatos na seção 9.2: contagem de linhas `pendente` e idade da linha pendente mais antiga | Processo separado da API ([ADR-002](adrs/ADR-002-worker-separado-com-polling.md)); reinício e recuperação de `processando` a definir (Q-F05) | Logs do worker (seção 9.1) | 20 (seção 12.2) |
+| Endpoint do cliente fora do ar | Histórico de entregas (seção 6.6; se é por evento ou por entrega, Q-F04); sinal agregado a definir (Q-F16) | Retry com backoff e DLQ ([ADR-003](adrs/ADR-003-retry-com-backoff-e-dlq.md)); replay manual por ADMIN | Histórico de entregas (seção 6.6) | 9 e 10 (seção 12.2) |
+| Endpoint do cliente lento | Eventos `WEBHOOK_DELIVERY_TIMEOUT` (seção 7.2) e tempo de resposta do histórico | Timeout de 10 s e retry | Histórico de entregas (seção 6.6) | 8 (seção 12.2) |
+| Outbox crescendo | Sinal a definir (Q-F16); candidatos na seção 9.2: contagem de linhas por status e idade da linha pendente mais antiga | Arquivamento fora do escopo (Q-F30); nenhum limite definido | Consulta à tabela e logs do worker | Nenhum: a reunião não fixou limite nem arquivamento (Q-F30) |
 | Falha ao gravar o evento na outbox | 500 `INTERNAL_SERVER_ERROR` no PATCH e log de erro do error middleware (`src/middlewares/error.middleware.ts:56-60`) | Rollback do status, por desenho ([ADR-001](adrs/ADR-001-outbox-no-mysql.md)); código específico em Q-F22 | Logs do error middleware, com `requestId` | 2 (seção 12.2) |
 
 ## 9. Observabilidade
 
 ### 9.1 Logs
 
-- **Logger**: Pino único, `src/shared/logger/index.ts:13-32`, com `base: { service: 'order-management-api', env }` (`:20`) e nível vindo de `LOG_LEVEL` (`src/config/env.ts:6`). Convenção: `logger.info({ campos }, 'nome_do_evento')`, como em `src/middlewares/request-logger.middleware.ts:14-23` e `src/server.ts:10`.
-- **O que o worker registra** (nomes de evento são Proposta do FDD): `webhook_worker_started`; `webhook_delivery_attempt` com `eventId`, `webhookId`, `attempt`, `statusCode` e `durationMs`; `webhook_delivery_dead_lettered`. O worker não tem requisição HTTP, então o `requestLogger` não o cobre.
+- **Logger**: Pino é o logger existente e a feature não traz biblioteca nova ([09:29] Bruno). Instância única em `src/shared/logger/index.ts:13-32`, com `base: { service: 'order-management-api', env }` (`:20`) e nível vindo de `LOG_LEVEL` (`src/config/env.ts:6`). Convenção: `logger.info({ campos }, 'nome_do_evento')`, como em `src/middlewares/request-logger.middleware.ts:14-23` e `src/server.ts:10`.
+- **O que o worker registra** (nomes de evento são Proposta do FDD): `webhook_worker_started`, `webhook_delivery_attempt` e `webhook_delivery_dead_lettered`. Os campos de cada evento não foram definidos e ficam como pendência (Q-F16). O worker não tem requisição HTTP, então o `requestLogger` não o cobre (`src/middlewares/request-logger.middleware.ts:12-24`).
 - **Replay**: registra `userId` de quem executou ([09:36] Sofia). Nome do evento: Proposta do FDD.
-- **Nunca logar**: a secret e a assinatura. A configuração de redação do logger (`src/shared/logger/index.ts:4-11`) cobre `req.headers.authorization`, `*.password`, `*.passwordHash`, `*.token` e `*.accessToken`, mas não cobre `secret` nem `signature`. Proposta do FDD: incluir `*.secret` e `*.signature` no `redact.paths`, sujeito à revisão de segurança ([09:46] Sofia; Q-F11).
+- **Redação de campos sensíveis**: a configuração de redação do logger (`src/shared/logger/index.ts:4-11`) cobre `req.headers.authorization`, `*.password`, `*.passwordHash`, `*.token` e `*.accessToken`, mas não cobre `secret` nem `signature`. A cobertura desses campos está em aberto (Q-F11).
 
 ### 9.2 Métricas
 
-A reunião não definiu métricas, e o código também não tem: `package.json` não traz biblioteca de métricas (conferido). Sinais que o modelo de dados já permite:
+A reunião não definiu métricas, e o código também não tem: `package.json` não traz biblioteca de métricas (conferido), e a reunião não admite biblioteca nova ([09:29] Bruno). Quais sinais o módulo expõe é pendência de definição (Q-F16), não requisito. Para essa definição, o modelo de dados das seções 4 e 6.6 permitiria derivar, sem escolha feita:
 
 - contagem de linhas de `webhook_outbox` por status (`pendente`, `processando`, `falhou`, `entregue`; [09:08] Diego);
 - idade da linha `pendente` mais antiga, a partir de `created_at`;
 - tamanho da `webhook_dead_letter`;
-- histórico de entregas consultado por cadastro: sucesso ou falha, tempo de resposta e número de tentativa (seção 6.6); a granularidade do registro segue Q-F04.
+- histórico de entregas por cadastro: sucesso ou falha e tempo de resposta ([09:34] Marcos); a granularidade do registro segue Q-F04.
 
-Ferramenta de métricas, alertas e limiares: em aberto (Q-F16).
+Ferramenta, sinais definitivos, alertas e limiares: em aberto (Q-F16).
 
 ### 9.3 Tracing
 
 - O que existe: `requestLogger` usa o header `x-request-id` do cliente, ou um UUID v4 gerado, e devolve `X-Request-Id` (`src/middlewares/request-logger.middleware.ts:6-8`).
-- Limite para o worker: o worker não passa pelo `requestLogger`, então não tem `X-Request-Id`. Para correlacionar o evento com a mudança de status, Proposta do FDD: gravar o `requestId` de `changeStatus` na linha da outbox (a confirmar em Q-F16).
+- Limite para o worker: o worker não passa pelo `requestLogger`, então não tem `X-Request-Id`. As fontes não definem se e como o evento é correlacionado com a mudança de status em `changeStatus`; a correlação entre `changeStatus` e o worker é pendência em aberto (Q-F16).
 - Tracing distribuído: não existe no projeto nem foi discutido (Q-F16).
 
 ## 10. Integração com o sistema existente
@@ -771,20 +782,20 @@ Cronograma não faz parte deste documento; ele está no PRD.
 | 1 | Com webhook ativo para o status, após o commit existe ao menos uma linha `pendente` em `webhook_outbox` para o pedido ([09:06] Diego); a cardinalidade com mais de um webhook elegível depende de Q-F04. | Integração |
 | 2 | Com falha forçada na inserção da outbox, o status do pedido não muda e a resposta do PATCH é erro 500 `INTERNAL_SERVER_ERROR` ([09:40] Bruno; `src/middlewares/error.middleware.ts:62-64`). | Integração |
 | 3 | Com webhook que não quer o status, nenhuma linha é inserida na outbox ([09:34] Bruno). | Integração |
-| 4 | O PATCH responde sem esperar o endpoint do cliente: o teste usa um endpoint que demora 5 s (valor de teste ilustrativo) e a resposta do PATCH não espera essa chamada ([09:04] Bruno; [09:06] Diego). | Integração |
-| 5 | Depois de alterar o pedido, o payload já gravado não muda ([09:52] Larissa). | Integração |
-| 6 | Um evento pendente é entregue em menos de 10 s no ambiente de teste ([09:02] Marcos). Se os 2 s do polling são mínimo ou máximo, isso depende de Q-F27 (fonte: [09:10] Larissa). | Ponta a ponta |
-| 7 | Endpoint que não responde em 10 s gera tentativa com falha `WEBHOOK_DELIVERY_TIMEOUT` e retry agendado ([09:42] Diego). | Integração do worker |
-| 8 | Após a falha do envio inicial, a 1ª retentativa acontece após 1 min; após cada falha seguinte, as retentativas acontecem após 5 min, 30 min, 2 h e 12 h; após a 5ª retentativa com falha, o evento vai para a DLQ ([09:17] Larissa). | Integração do worker |
-| 9 | Esgotadas as tentativas, existe registro em `webhook_dead_letter` com payload, motivo e timestamp ([09:18] Diego); a granularidade (por evento ou por entrega) segue Q-F04. | Integração do worker |
-| 10 | Replay por ADMIN recoloca o evento na outbox como `pendente`; replay por OPERATOR responde 403 `FORBIDDEN` ([09:36] Larissa; `src/shared/errors/http-errors.ts:21-25`). | Integração |
-| 11 | O replay registra em log o `userId` de quem executou ([09:36] Sofia). | Integração (captura do logger) |
-| 12 | Payload acima de 64 KB não é enviado a nenhum endpoint ([09:23] Sofia; [09:24] Larissa). | Integração |
-| 13 | URL `http` no cadastro é recusada com erro de validação, e o status e o código seguem Q-F22 ([09:23] Sofia). | Integração |
-| 14 | `X-Event-Id` está presente em todo envio, é UUID e é o mesmo entre as tentativas do mesmo evento ([09:25] Diego); a unicidade com vários webhooks segue Q-F04. | Integração do worker |
-| 15 | `X-Signature` é o HMAC-SHA256 do corpo bruto com a secret do endpoint, na codificação decidida em Q-F10 ([09:22] Sofia). | Integração do worker |
-| 16 | Durante 24 h após a rotação a secret antiga valida, e depois de 24 h só a nova (regra em [09:21] Sofia; assinatura em Q-F09). | Integração (relógio controlado) |
-| 17 | Nenhuma linha de log contém a secret ([09:22] Diego; `src/shared/logger/index.ts:4-11`). | Integração (captura do logger) e revisão |
+| 4 | Com dois webhooks ativos do mesmo customer e listas de status distintas, quando o pedido passa para um status que só um deles escolheu, só o endpoint desse webhook recebe o envio, e o outro não recebe nenhum ([09:33] Marcos; [09:34] Bruno); o teste observa os envios recebidos, sem pressupor a cardinalidade da outbox (Q-F04). | Integração do worker |
+| 5 | O PATCH responde sem esperar o endpoint do cliente: o teste usa um endpoint que demora 5 s (valor de teste ilustrativo) e a resposta do PATCH não espera essa chamada ([09:04] Bruno; [09:06] Diego). | Integração |
+| 6 | Depois de alterar o pedido, o payload já gravado não muda ([09:52] Larissa). | Integração |
+| 7 | Um evento pendente é entregue em menos de 10 s no ambiente de teste ([09:02] Marcos). Se os 2 s do polling são mínimo ou máximo, isso depende de Q-F27 (fonte: [09:10] Larissa). | Ponta a ponta |
+| 8 | Endpoint que não responde em 10 s gera tentativa com falha `WEBHOOK_DELIVERY_TIMEOUT` e retry agendado ([09:42] Diego). | Integração do worker |
+| 9 | Após a falha do envio inicial, a 1ª retentativa acontece após 1 min; após cada falha seguinte, as retentativas acontecem após 5 min, 30 min, 2 h e 12 h; após a 5ª retentativa com falha, o evento vai para a DLQ ([09:17] Larissa). | Integração do worker |
+| 10 | Esgotadas as tentativas, existe registro em `webhook_dead_letter` com payload, motivo e timestamp ([09:18] Diego); a granularidade (por evento ou por entrega) segue Q-F04. | Integração do worker |
+| 11 | Replay por ADMIN recoloca o evento na outbox como `pendente`; replay por OPERATOR responde 403 `FORBIDDEN` ([09:36] Larissa; `src/shared/errors/http-errors.ts:21-25`). | Integração |
+| 12 | O replay registra em log o `userId` de quem executou ([09:36] Sofia). | Integração (captura do logger) |
+| 13 | Payload acima de 64 KB não é enviado a nenhum endpoint ([09:23] Sofia; [09:24] Larissa). | Integração |
+| 14 | URL `http` no cadastro é recusada com erro de validação, e o status e o código seguem Q-F22 ([09:23] Sofia). | Integração |
+| 15 | `X-Event-Id` está presente em todo envio, é UUID e é o mesmo entre as tentativas do mesmo evento ([09:25] Diego); a unicidade com vários webhooks segue Q-F04. | Integração do worker |
+| 16 | `X-Signature` é o HMAC-SHA256 do corpo bruto com a secret do endpoint, na codificação decidida em Q-F10 ([09:22] Sofia). | Integração do worker |
+| 17 | Durante 24 h após a rotação a secret antiga valida, e depois de 24 h só a nova (regra em [09:21] Sofia; assinatura em Q-F09). | Integração (relógio controlado) |
 | 18 | Com um único worker, os eventos de um mesmo pedido são enviados na ordem de criação ([09:12] Diego; [09:13] Larissa). | Integração do worker |
 | 19 | Rota de cadastro sem Bearer responde 401 `UNAUTHORIZED` ([09:31] Marcos; `src/middlewares/auth.middleware.ts:27-47`). | Integração |
 | 20 | Evento pendente sobrevive a reinício do worker e volta a ser processado, com o estado de reserva decidido em Q-F05 ([09:08] Diego). | Integração do worker |
@@ -796,7 +807,7 @@ Cronograma não faz parte deste documento; ele está no PRD.
 | --- | --- | --- |
 | Falha na outbox reverte a mudança de status, e o cliente vê 500 | [09:40] Bruno; `src/middlewares/error.middleware.ts:56-64` | Rollback por desenho ([ADR-001](adrs/ADR-001-outbox-no-mysql.md)); código específico em Q-F22; teste 2 (seção 12.2) |
 | Cliente lento ou fora do ar atrasa a entrega em até quase 15 h | [09:17] Diego | Retry com backoff e DLQ ([ADR-003](adrs/ADR-003-retry-com-backoff-e-dlq.md)); replay manual |
-| Secret vazada em log, já ocorrida com outro cliente | [09:22] Diego; `src/shared/logger/index.ts:4-11` (sem `secret`) | Proposta do FDD de redact (seção 9.1); revisão de segurança, Q-F11 |
+| Secret vazada em log, já ocorrida com outro cliente | [09:22] Diego; `src/shared/logger/index.ts:4-11` (sem `secret`) | Revisão de segurança antes do deploy ([09:46] Sofia); cobertura da secret pela redação do logger em aberto (Q-F11) |
 | Role ADMIN obtida pelo cadastro público, o que anula o gate do replay | [09:36] Sofia; `src/modules/auth/auth.routes.ts:10`; `src/modules/auth/auth.schemas.ts:7` | a definir (Q-F25) |
 | Qualquer usuário autenticado gere webhooks de qualquer customer | [09:37] Sofia; `src/middlewares/auth.middleware.ts:19-25`; `prisma/schema.prisma:25-54` | a definir (Q-F06) |
 | Erros de banco na transação viram 500 genérico | `src/middlewares/error.middleware.ts:37-64` | a definir (Q-F22) |
@@ -823,18 +834,18 @@ Cronograma não faz parte deste documento; ele está no PRD.
 | Q-F08 | Em qual tabela ficam as tentativas de entrega (resposta, tempo de resposta, payload por envio) para o histórico? | [09:34] Marcos (histórico pedido); [09:40] Bruno e [09:18] Diego citam só outbox e DLQ | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F09 | Durante as 24 h de rotação, o envio é assinado com qual secret, e cabe mais de uma assinatura em `X-Signature`? Como a secret antiga expira? | [09:21] Sofia ("válida por 24 horas em paralelo"); [09:20] Sofia (header `X-Signature`) | Sim | Revisão de segurança da Sofia antes do deploy ([09:46] Sofia) |
 | Q-F10 | O `X-Timestamp` entra no conteúdo assinado? Qual é a codificação da assinatura (hex, base64, prefixo) e o formato do `X-Timestamp`? | [09:22] Sofia ("sobre o corpo do request"); [09:44] Diego (`X-Timestamp`) | Sim | Revisão de segurança da Sofia antes do deploy ([09:46] Sofia) |
-| Q-F11 | A secret fica em texto puro ou cifrada no banco? Algum `GET` a devolve depois da criação? Qual o tamanho e a fonte de aleatoriedade da geração? | [09:21] Bruno (tabela guarda secret); [09:31] Marcos (devolvida na criação); [09:46] Sofia ("olhar com calma"); `src/shared/logger/index.ts:4-11` | Sim | Revisão de segurança da Sofia antes do deploy ([09:46] Sofia) |
+| Q-F11 | A secret fica em texto puro ou cifrada no banco? Algum `GET` a devolve depois da criação? Qual o tamanho e a fonte de aleatoriedade da geração? A redação do logger passa a cobrir a secret e a assinatura, que hoje ela não cobre? | [09:21] Bruno (tabela guarda secret); [09:31] Marcos (devolvida na criação); [09:46] Sofia ("olhar com calma"); `src/shared/logger/index.ts:4-11` | Sim | A definir — a reunião só prevê revisão de segurança antes do deploy ([09:46] Sofia) |
 | Q-F12 | No replay, o contador de tentativas zera? A linha da DLQ é removida ou marcada? Qual secret assina o reenvio? O `X-Event-Id` é mantido? Qual o caminho ao falhar ao gravar na DLQ? | [09:18] Diego ("recoloca na outbox como pendente"); [09:52] Larissa (snapshot) | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F13 | O que acontece com eventos pendentes ou em retry quando o cadastro é desativado ou removido? | [09:21] Bruno (estado ativo); [09:33] Bruno (PATCH e DELETE) | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F14 | Um cadastro sem lista de status recebe todos os status ou nenhum? | [09:33] Marcos (lista de status); [09:34] Bruno (nada insere se nenhum webhook quer) | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F15 | Tamanho do batch, intervalo do polling e de retry como variável de ambiente, comportamento do worker em erro de leitura e no desligamento | [09:08] Diego ("batch pequeno"); [09:09] Diego (2 s); `src/config/env.ts:3-10` (sem variável de worker); `src/server.ts:13-21` | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
-| Q-F16 | Quais métricas, tracing e alertas o módulo emite, e com qual ferramenta? | [09:29] Bruno (só Pino); `package.json` sem biblioteca de métricas ou tracing | Não | a definir (a reunião não designou fórum) |
+| Q-F16 | Quais sinais (métricas), alertas e tracing o módulo emite, e com qual ferramenta, sem biblioteca nova? Quais campos os eventos de log do worker registram? Se e como se correlaciona `changeStatus` com o worker? | [09:29] Bruno (Pino, nada novo); `package.json` sem biblioteca de métricas ou tracing; `src/middlewares/request-logger.middleware.ts:6-8` (`X-Request-Id` só no ciclo HTTP) | Não | a definir (a reunião não designou fórum) |
 | Q-F17 | Nomes das colunas das tabelas novas (snake_case como na fala ou camelCase como no código), tipo da coluna de payload (JSON ou texto), chaves e índices além de status e data de criação | [09:08] Diego (índices); [09:51] Larissa (UUID); `prisma/schema.prisma:77-81` (camelCase); [09:43] Diego (payload snake_case) | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F18 | A listagem de cadastros e de histórico usa o envelope paginado com `pageSize` de até 100, ou devolve "os últimos 100"? | [09:34] Marcos ("últimos 100 webhooks"); `src/shared/http/response.ts:13-24`; `src/modules/orders/order.schemas.ts:24-25` | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F19 | O limite de 64 KB é checado na inserção da outbox (e então reverte o status) ou no envio pelo worker? Para onde vai o evento recusado? | [09:24] Larissa ("erro caso ultrapasse"); [09:23] Sofia ("a gente não envia"); [09:52] Larissa (snapshot na inserção) | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F20 | O `customer_id` vem no body ou no path nos cadastros e nas listagens? | [09:32] Larissa ("body ou no path"); `src/modules/customers/customer.routes.ts:16-24` (rotas planas) | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F21 | Caminhos finais das rotas (com ou sem `/admin` e `/webhooks` sob `/api/v1`, caminho da rotação) e nomes dos arquivos (worker e `publishWebhookEvent`) | [09:18] Diego (`/admin/...`); [09:34] Marcos (`/webhooks/:id/deliveries`); [09:21] Sofia (endpoint sem caminho); [09:28] Bruno (nome do arquivo); `src/app.ts:67` | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
-| Q-F22 | Status HTTP de sucesso e de erro dos endpoints novos, e de cada código `WEBHOOK_*`; como `WEBHOOK_INVALID_URL` convive com o `validate`; código para falha de escrita na outbox | [09:28] Bruno (códigos de exemplo); [09:23] Sofia ("erro de validação"); `src/shared/errors/http-errors.ts:9-31`; `src/middlewares/validate.middleware.ts:25-32` | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
+| Q-F22 | Status HTTP de erro de cada código `WEBHOOK_*` (os de sucesso seguem os controllers, seção 6); como `WEBHOOK_INVALID_URL` convive com o `validate`; código para falha de escrita na outbox | [09:28] Bruno (códigos de exemplo); [09:23] Sofia ("erro de validação"); `src/shared/errors/http-errors.ts:9-31`; `src/middlewares/validate.middleware.ts:25-32` | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F23 | Qual biblioteca faz a chamada HTTP de saída com timeout de 10 s, e qual implementa o HMAC e a geração do `X-Event-Id`? | [09:42] Diego (timeout de 10 s); `package.json:25-34` (sem cliente HTTP) | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F24 | A inserção extra na outbox exige ajustar as opções do `$transaction` de `changeStatus` (timeout ou espera)? | [09:40] Bruno e [09:41] Diego (inserção na mesma transação); `src/modules/orders/order.service.ts:131` (sem opções) | Sim | Sessão de revisão da Larissa com Bruno e Diego antes de codar ([09:50] Larissa) |
 | Q-F25 | A feature restringe quem recebe a role ADMIN, já que o replay depende dela? | [09:36] Sofia (replay exige ADMIN); `src/modules/auth/auth.routes.ts:10`; `src/modules/auth/auth.schemas.ts:7` | Não (bloqueia o deploy do replay) | Revisão de segurança da Sofia antes do deploy ([09:46] Sofia) |
