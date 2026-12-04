@@ -86,7 +86,7 @@ As lacunas que a reunião não levantou (o que conta como falha, assinatura dura
   - **Emissão da role ADMIN.** O replay depende de ADMIN, mas `POST /api/v1/auth/register` é público (`src/modules/auth/auth.routes.ts:10`) e o schema aceita `role: 'ADMIN'` no corpo (`src/modules/auth/auth.schemas.ts:7`): qualquer pessoa pode obter um token ADMIN e o gate do replay perde efeito.
   - **Posse de webhooks por customer.** O `customer_id` vem no body ou no path (`[09:32] Larissa`), o JWT carrega só `sub`, `email` e `role` (`src/middlewares/auth.middleware.ts:19-25`) e `prisma/schema.prisma` não relaciona `User` a `Customer`. Com o CRUD aberto a qualquer role autenticada (`[09:37] Sofia`), qualquer usuário autenticado poderia gerir webhooks de qualquer customer.
   - **Erros do Prisma na transação de status.** O error middleware trata só os códigos `P2002` e `P2025` do Prisma; os demais viram 500 `INTERNAL_SERVER_ERROR` (`src/middlewares/error.middleware.ts:37-64`). Uma falha de banco na inserção da outbox chega ao chamador de `changeStatus` como 500 genérico, com o status revertido.
-  - **Visibilidade da fila.** O projeto não tem biblioteca de métricas nem de tracing (`package.json`), e a reunião só citou o Pino (`[09:29] Bruno`); crescimento da outbox ou da DLQ só aparece nos logs enquanto isso não for definido no FDD.
+  - **Visibilidade da fila.** O projeto não tem biblioteca de métricas nem de tracing (`package.json`), e a reunião só citou o Pino, sem biblioteca nova (`[09:29] Bruno`); quais sinais, alertas e tracing acompanham o crescimento da outbox e da DLQ ficou em aberto.
 
 ## 7. Decisões relacionadas
 

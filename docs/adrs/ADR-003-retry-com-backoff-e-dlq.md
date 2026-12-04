@@ -32,7 +32,7 @@ Pontos em aberto, que a reunião não fechou:
 
 - **O que conta como falha.** Só o timeout foi citado (`[09:42] Diego`). Resposta HTTP de erro (4xx, 5xx) ou redirecionamento: não discutido.
 - **Retry e ordem por pedido.** Se um evento em espera segura os seguintes do mesmo pedido: ver [ADR-002](ADR-002-worker-separado-com-polling.md).
-- **Semântica do replay.** Além de "recoloca na outbox como pendente" (`[09:18] Diego`): se o contador de tentativas zera, se a linha da DLQ é removida ou marcada e com qual secret o evento é reassinado não foram discutidos.
+- **Semântica do replay.** Além de "recoloca na outbox como pendente" (`[09:18] Diego`): se a linha da outbox é removida ou marcada quando o evento vai para a DLQ, se o contador de tentativas zera, se a linha da DLQ é removida ou marcada e com qual secret o evento é reassinado não foram discutidos.
 - **Caminho do endpoint.** A rota foi citada sem prefixo; no código todos os routers ficam sob `/api/v1` e não existe prefixo `/admin` (`src/app.ts:67`; `src/routes/index.ts:21-31`).
 - **Quem tem ADMIN.** `POST /api/v1/auth/register` é público e aceita `role: 'ADMIN'` no corpo (`src/modules/auth/auth.routes.ts:10`; `src/modules/auth/auth.schemas.ts:7`). O gate do replay existe, mas a emissão da role não é restrita; a reunião não tratou disso.
 
@@ -58,7 +58,7 @@ Proposta por `[09:37] Marcos`. Adiada: "Email tá fora de escopo dessa fase. Tal
 
 **Positivas**
 - Indisponibilidades de horas, como a manutenção de duas horas citada, são cobertas sem intervenção (`[09:16] Diego`).
-- Nenhum evento fica em retry para sempre: depois do teto ele sai da outbox (`[09:15] Diego`).
+- Nenhum evento fica em retry para sempre: depois do teto ele é considerado falha permanente e movido para a DLQ (`[09:15] Diego`).
 - A DLQ guarda payload e motivo, o que dá material para debug e reprocessamento (`[09:18] Diego`).
 - O replay é restrito a ADMIN e auditado em log (`[09:36] Sofia`).
 
