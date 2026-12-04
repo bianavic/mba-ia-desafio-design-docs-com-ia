@@ -18,7 +18,7 @@ A necessidade de deduplicar fica documentada em destaque no portal de desenvolve
 
 Pontos em aberto, que a reunião não fechou:
 
-- **Unicidade com vários endpoints.** Se o customer tem mais de um webhook ativo, cada envio leva o seu `X-Webhook-Id` (`[09:44] Sofia`), mas não foi decidido se os envios do mesmo evento compartilham o `X-Event-Id` ou se cada endpoint gera uma linha e um id próprios (ver [ADR-001](ADR-001-outbox-no-mysql.md)).
+- **Unicidade com vários endpoints.** Quando o customer tem mais de um webhook ativo e elegível para o mesmo status (`[09:34] Bruno`), cada envio leva o seu `X-Webhook-Id` (`[09:44] Sofia`), e o `X-Event-Id` é "único por evento" (`[09:25] Diego`). Não foi decidido se a outbox grava uma linha por mudança de status do pedido ou uma linha por webhook destinatário; nenhuma dessas falas decide. Se os envios do mesmo evento compartilham o `X-Event-Id` e como se faz a deduplicação por entrega dependem dessa escolha (ver [ADR-001](ADR-001-outbox-no-mysql.md)).
 - **Replay.** Se o evento recolocado na outbox pelo replay (`[09:18] Diego`) mantém o `event_id` original: não discutido.
 
 ## Alternativas Consideradas

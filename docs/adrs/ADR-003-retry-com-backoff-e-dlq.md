@@ -12,7 +12,17 @@ A única condição de falha nomeada na reunião é o timeout: a chamada HTTP do
 
 ## Decisão
 
-**Retry.** Backoff exponencial com teto de tentativas; esgotado o teto, a falha é considerada permanente e o evento vai para a DLQ (`[09:15] Diego`). O teto é 5 tentativas (`[09:15] Diego`; `[09:16] Larissa`), com a progressão 1 minuto, 5 minutos, 30 minutos, 2 horas e 12 horas (`[09:17] Diego`; `[09:17] Larissa`). Diego estimou o total como "quase 15 horas entre primeira falha e última tentativa" (`[09:17] Diego`), e Marcos o achou aceitável: um cliente fora do ar por 15 horas "já tá com problema sério dele" (`[09:17] Marcos`).
+**Retry.** Backoff exponencial com teto de tentativas; esgotado o teto, a falha é considerada permanente e o evento vai para a DLQ (`[09:15] Diego`). O teto é o envio inicial e 5 retentativas (`[09:15] Diego`; `[09:16] Larissa`), com a progressão 1 minuto, 5 minutos, 30 minutos, 2 horas e 12 horas (`[09:17] Diego`; `[09:17] Larissa`):
+
+| Retentativa | Intervalo após a falha anterior |
+|---|---|
+| 1 | 1 min |
+| 2 | 5 min |
+| 3 | 30 min |
+| 4 | 2 h |
+| 5 | 12 h |
+
+Se a 5ª retentativa também falhar, o evento vai para a DLQ. A contagem segue a estimativa de Diego, "quase 15 horas entre primeira falha e última tentativa" (`[09:17] Diego`): os cinco intervalos somam 14h36, então a última tentativa só ocorre depois do quinto intervalo; com 5 envios no total seriam usados só quatro intervalos e a última sairia 2h36 após a primeira falha. A fala de `[09:16] Diego` vai no mesmo sentido, ao contar as tentativas depois da falha: com 3, o sistema "retentaria três vezes em 30 minutos". O resumo final diz "total 5 tentativas" (`[09:48] Larissa`), o que é compatível se "tentativa" for lida como retentativa. Marcos achou o total aceitável: um cliente fora do ar por 15 horas "já tá com problema sério dele" (`[09:17] Marcos`).
 
 **DLQ.** Tabela separada `webhook_dead_letter`, com o payload, o motivo da falha e o timestamp; deixa "mais limpa a leitura da outbox principal" e "fica como evidence pra debug e reprocessamento" (`[09:18] Diego`; `[09:18] Bruno`).
 
@@ -20,7 +30,6 @@ A única condição de falha nomeada na reunião é o timeout: a chamada HTTP do
 
 Pontos em aberto, que a reunião não fechou:
 
-- **Contagem das tentativas.** "5 tentativas" pode ser 5 envios no total, como no resumo ("total 5 tentativas", `[09:48] Larissa`), ou 1 envio inicial seguido de 5 novas tentativas, já que a progressão tem cinco intervalos e Diego a mediu "entre primeira falha e última tentativa" (`[09:17] Diego`). As duas leituras mudam o momento em que o evento vai para a DLQ.
 - **O que conta como falha.** Só o timeout foi citado (`[09:42] Diego`). Resposta HTTP de erro (4xx, 5xx) ou redirecionamento: não discutido.
 - **Retry e ordem por pedido.** Se um evento em espera segura os seguintes do mesmo pedido: ver [ADR-002](ADR-002-worker-separado-com-polling.md).
 - **Semântica do replay.** Além de "recoloca na outbox como pendente" (`[09:18] Diego`): se o contador de tentativas zera, se a linha da DLQ é removida ou marcada e com qual secret o evento é reassinado não foram discutidos.

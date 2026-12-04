@@ -14,7 +14,7 @@
 - **Problema:** clientes B2B descobrem mudanças de status consultando `GET /orders` periodicamente, o que deixa a integração lenta e cara (`[09:00] Marcos`).
 - **Proposta:** a mudança de status grava um evento numa tabela outbox do MySQL existente, na mesma transação; um worker em processo separado lê a outbox por polling e entrega o evento por HTTPS ao endpoint cadastrado pelo cliente, assinado com HMAC-SHA256 e uma secret por endpoint.
 - **Racional principal:** atomicidade entre status e evento sem infraestrutura nova, e nenhuma chamada HTTP de cliente dentro da transação de pedidos (`[09:04] Bruno`; `[09:06] Diego`; `[09:07] Diego`).
-- **Semântica de entrega:** at-least-once, com `X-Event-Id` para o cliente deduplicar; retry com backoff exponencial em 5 tentativas e, depois, dead letter queue (DLQ) com replay manual por ADMIN.
+- **Semântica de entrega:** at-least-once, com `X-Event-Id` para o cliente deduplicar; retry com envio inicial e 5 retentativas, com backoff 1m/5m/30m/2h/12h ([ADR-003](adrs/ADR-003-retry-com-backoff-e-dlq.md); `[09:17] Diego`; `[09:17] Larissa`), e, depois, dead letter queue (DLQ) com replay manual por ADMIN.
 
 ## 2. Contexto e problema
 
@@ -40,7 +40,7 @@
 2. **Quem entrega: worker separado com polling.** Nova entry-point `src/worker.ts` e script `npm run worker` (ambos propostos), "mesmo banco, mesma stack", outro processo (`[09:11] Larissa`; `[09:11] Diego`), com `PrismaClient` próprio (`[09:30] Bruno`). A cada 2 s o worker busca os pendentes mais antigos em batch pequeno (`[09:09] Diego`), intervalo que cabe no limite de 10 s (`[09:09] Diego`; `[09:10] Larissa`). Há um único worker; a ordem de entrega vale só por `order_id` e só enquanto houver um worker, sem ordem global (`[09:13] Larissa`). Ver [ADR-002](adrs/ADR-002-worker-separado-com-polling.md).
 3. **Protocolo e autenticação.** Entrega HTTP de saída com corpo JSON (`[09:44] Diego`), apenas para URLs `https` (`[09:23] Sofia`), com timeout de 10 s (`[09:42] Diego`). O corpo é assinado com HMAC-SHA256 e a assinatura vai em `X-Signature`; cada endpoint tem secret própria, gerada pela plataforma e rotacionável, com a antiga válida por 24 horas em paralelo (`[09:22] Sofia`). Payloads acima de 64 KB geram erro e não são enviados (`[09:24] Larissa`); o momento da checagem segue em aberto no ADR-001. Ver [ADR-004](adrs/ADR-004-hmac-sha256-com-secret-por-endpoint.md).
 4. **Semântica de entrega.** At-least-once: o cliente pode receber o mesmo evento mais de uma vez e deduplica pelo `X-Event-Id`, um UUID gerado quando o evento entra na outbox (`[09:24] Diego`; `[09:25] Diego`). Ver [ADR-005](adrs/ADR-005-entrega-at-least-once-com-x-event-id.md).
-5. **Retry e DLQ.** Backoff exponencial em 5 tentativas, progressão 1m/5m/30m/2h/12h (`[09:17] Larissa`); esgotado o teto, o evento vai para `webhook_dead_letter` (tabela proposta) com payload, motivo e timestamp (`[09:18] Diego`). O reprocessamento é manual, por endpoint admin que recoloca o evento na outbox como pendente, exige role ADMIN e registra quem o executou (`[09:18] Diego`; `[09:36] Sofia`; `[09:36] Larissa`). Ver [ADR-003](adrs/ADR-003-retry-com-backoff-e-dlq.md).
+5. **Retry e DLQ.** Envio inicial e 5 retentativas, com backoff 1m/5m/30m/2h/12h (`[09:17] Diego`; `[09:17] Larissa`); esgotado o teto, o evento vai para `webhook_dead_letter` (tabela proposta) com payload, motivo e timestamp (`[09:18] Diego`). O reprocessamento é manual, por endpoint admin que recoloca o evento na outbox como pendente, exige role ADMIN e registra quem o executou (`[09:18] Diego`; `[09:36] Sofia`; `[09:36] Larissa`). Ver [ADR-003](adrs/ADR-003-retry-com-backoff-e-dlq.md).
 6. **Reuso dos padrões do projeto.** Módulo proposto `src/modules/webhooks` com controller, service, repository, routes e schemas (`[09:27] Bruno`); erros sobre `AppError` com prefixo `WEBHOOK_` (`[09:29] Larissa`); Pino, error middleware centralizado, schemas Zod e `requireRole` reaproveitados, sem dependência nova (`[09:29] Bruno`; `[09:30] Larissa`). Ver [ADR-006](adrs/ADR-006-reuso-dos-padroes-existentes.md).
 
 A latência esperada no caminho feliz é a do polling dentro do limite de 10 s; com o cliente indisponível, o retry pode atrasar a entrega em horas. A proposta não promete ordem global nem exactly-once.
@@ -75,7 +75,7 @@ A latência esperada no caminho feliz é a do polling dentro do limite de 10 s; 
 | Permissões do CRUD de configuração | Qualquer role autenticada "por enquanto" | Como endurecer o acesso ao CRUD de webhooks | `[09:36] Marcos`, `[09:37] Sofia` |
 | Arquivamento das linhas entregues da outbox | Fora do escopo da feature ("depois de 30 dias ou assim") | Prazo e mecanismo de arquivamento | `[09:08] Diego` |
 
-As lacunas que a reunião não levantou (contagem exata das tentativas, o que conta como falha, assinatura durante a rotação, posse de webhooks por customer, entre outras) ficam registradas nos "Pontos em aberto" de cada ADR e seguem para o FDD.
+As lacunas que a reunião não levantou (o que conta como falha, assinatura durante a rotação, posse de webhooks por customer, entre outras) ficam registradas nos "Pontos em aberto" de cada ADR e seguem para o FDD.
 
 ## 6. Impacto e riscos
 
